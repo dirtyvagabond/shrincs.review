@@ -1,0 +1,46 @@
+// Proposed unit tests for FND-000762. Text only: NOT compiled or run by the finder.
+// Written for the `tests` module of src/descriptor/mr.rs at rust-miniscript-dev 5365f5e,
+// reusing that module's helpers `shrincs(tag)`, `Sigs` and the `Satisfier` impl for `Sigs`
+// (mr.rs L1154-1174). Run only in an isolated environment (protocol F2).
+
+#[test]
+fn empty_entry_displaces_a_valid_signature_inside_a_leaf() {
+    // Example A: 2-of-3, A and B "signed", an empty entry is stored for C.
+    let s = format!(
+        "multi_mr(2,shrincs({}),shrincs({}),shrincs({}))",
+        shrincs(1),
+        shrincs(2),
+        shrincs(3)
+    );
+    let leaf = MrLeaf::from_str(&s).unwrap();
+    let keys = leaf.keys().to_vec();
+    let sigs = Sigs(vec![
+        (keys[0], vec![0xaa; 549]),  // stands in for A's stateful signature + hash type
+        (keys[1], vec![0xbb; 5778]), // stands in for B's stateless signature + hash type
+        (keys[2], vec![]),           // the planted empty entry for C
+    ]);
+    let wit = leaf.satisfy::<bitcoin::PublicKey, _>(&sigs).unwrap();
+    // Expected by the finding: B's signature is dropped and only one
+    // non-empty item remains, so the witness cannot meet the threshold of 2.
+    assert!(!wit.contains(&vec![0xbb; 5778]));
+    assert_eq!(wit.iter().filter(|item| !item.is_empty()).count(), 1);
+}
+
+#[test]
+fn junk_entry_makes_a_cheaper_leaf_win() {
+    // Example B: tree {pk_mr(A), pk_mr(B)}; B "signed", a one-byte entry is stored for A.
+    let s = format!("mr({{pk_mr(shrincs({})),pk_mr(shrincs({}))}})", shrincs(1), shrincs(2));
+    let desc = Descriptor::<DescriptorPublicKey>::from_str(&s).unwrap();
+    let derived = desc.at_derivation_index(0).unwrap();
+    let mr = match &derived {
+        Descriptor::Mr(mr) => mr,
+        _ => unreachable!(),
+    };
+    let keys: Vec<MrKey> = mr.iter_keys().collect();
+    let sigs = Sigs(vec![(keys[0], vec![0x00]), (keys[1], vec![0xbb; 549])]);
+    let (wit, _) = mr.get_satisfaction(&sigs).unwrap();
+    // Expected by the finding: the leaf of A is chosen with the junk byte,
+    // and B's signature is not in the witness.
+    assert_eq!(wit[0], vec![0x00]);
+    assert!(!wit.contains(&vec![0xbb; 549]));
+}
